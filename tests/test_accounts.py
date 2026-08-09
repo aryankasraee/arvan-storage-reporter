@@ -113,6 +113,18 @@ class TestLoad(unittest.TestCase):
             got = accounts.load_accounts(str(path))
             self.assertEqual(got[0].alias, "x")
 
+    def test_empty_accounts_file_errors_cleanly(self):
+        path = pathlib.Path("empty.json")
+        path.write_text("", encoding="utf-8")
+        with self.assertRaises(accounts.AccountsError):
+            accounts.load_accounts(str(path))
+
+    def test_invalid_json_file_errors_cleanly(self):
+        path = pathlib.Path("bad.json")
+        path.write_text("{nope", encoding="utf-8")
+        with self.assertRaises(accounts.AccountsError):
+            accounts.load_accounts(str(path))
+
     def test_missing_explicit_path_errors(self):
         with self.assertRaises(accounts.AccountsError):
             accounts.load_accounts("/no/such/accounts.json")
@@ -135,6 +147,41 @@ class TestLoad(unittest.TestCase):
 
     def test_nothing_configured(self):
         self.assertEqual(accounts.load_accounts(), [])
+
+    def test_suffixed_env_vars_build_accounts(self):
+        os.environ["ARVAN_ACCOUNT_CLASSEH_PANEL_TOKEN"] = "Bearer aaa"
+        os.environ["ARVAN_ACCOUNT_CLASSEH_API_KEY"] = "Apikey k"
+        os.environ["ARVAN_ACCOUNT_CLASSEH_LABEL"] = "کلاسه"
+        os.environ["ARVAN_ACCOUNT_SECOND_ONE_PANEL_TOKEN"] = "Bearer bbb"
+        try:
+            got = {a.alias: a for a in accounts.load_accounts()}
+            self.assertEqual(sorted(got), ["classeh", "second-one"])
+            self.assertEqual(got["classeh"].panel_token, "Bearer aaa")
+            self.assertEqual(got["classeh"].api_key, "Apikey k")
+            self.assertEqual(got["classeh"].title, "کلاسه")
+            self.assertEqual(got["second-one"].panel_token, "Bearer bbb")
+            self.assertEqual(got["second-one"].api_key, "")
+        finally:
+            for k in list(os.environ):
+                if k.startswith("ARVAN_ACCOUNT_"):
+                    del os.environ[k]
+
+    def test_suffixed_env_ignores_blank_values(self):
+        os.environ["ARVAN_ACCOUNT_EMPTY_PANEL_TOKEN"] = "   "
+        try:
+            self.assertEqual(accounts.load_accounts(), [])
+        finally:
+            del os.environ["ARVAN_ACCOUNT_EMPTY_PANEL_TOKEN"]
+
+    def test_accounts_file_beats_suffixed_env(self):
+        os.environ["ARVAN_ACCOUNT_FROMENV_API_KEY"] = "k"
+        pathlib.Path("accounts.json").write_text(
+            json.dumps([{"alias": "fromfile", "apiKey": "k"}]), encoding="utf-8"
+        )
+        try:
+            self.assertEqual([a.alias for a in accounts.load_accounts()], ["fromfile"])
+        finally:
+            del os.environ["ARVAN_ACCOUNT_FROMENV_API_KEY"]
 
     def test_accounts_json_in_cwd_is_found(self):
         pathlib.Path("accounts.json").write_text(

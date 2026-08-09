@@ -5,7 +5,8 @@ Credentials come from the first source that yields anything:
     1. an explicit --accounts FILE, or ARVAN_ACCOUNTS_FILE
     2. ARVAN_ACCOUNTS holding the same JSON inline (handy in a container)
     3. ./accounts.json, then ~/.arvan-accounts.json
-    4. the single-account variables ARVAN_API_KEY / ARVAN_PANEL_TOKEN
+    4. per-alias variables, ARVAN_ACCOUNT_<ALIAS>_PANEL_TOKEN and friends
+    5. the single-account variables ARVAN_API_KEY / ARVAN_PANEL_TOKEN
 
 File format — a list, or a mapping keyed by alias:
 
@@ -103,7 +104,50 @@ def parse_accounts(data) -> list[Account]:
     return out
 
 
+ENV_PREFIX = "ARVAN_ACCOUNT_"
+ENV_SUFFIXES = {
+    "_API_KEY": "api_key",
+    "_PANEL_TOKEN": "panel_token",
+    "_LABEL": "label",
+    "_BASE_URL": "base_url",
+    "_PANEL_URL": "panel_url",
+}
+
+
+def _from_suffixed_environment(env=None) -> list[Account]:
+    """One account per alias, spelled out in separate variables.
+
+        ARVAN_ACCOUNT_CLASSEH_PANEL_TOKEN=Bearer ...
+        ARVAN_ACCOUNT_CLASSEH_API_KEY=Apikey ...
+        ARVAN_ACCOUNT_CLASSEH_LABEL=کلاسه
+
+    The alias is whatever sits between the prefix and the suffix, lowercased,
+    with underscores turned into hyphens. This shape suits a .env file, where
+    a single JSON blob would be unreadable.
+    """
+    env = os.environ if env is None else env
+    found: dict[str, Account] = {}
+    for name, value in env.items():
+        if not name.startswith(ENV_PREFIX) or not value.strip():
+            continue
+        for suffix, field in ENV_SUFFIXES.items():
+            if not name.endswith(suffix):
+                continue
+            raw_alias = name[len(ENV_PREFIX) : -len(suffix)]
+            if not raw_alias:
+                continue
+            alias = raw_alias.lower().replace("_", "-")
+            account = found.setdefault(alias, Account(alias=alias))
+            setattr(account, field, value.strip())
+            break
+    return [found[alias] for alias in sorted(found)]
+
+
 def _from_environment() -> list[Account]:
+    suffixed = _from_suffixed_environment()
+    if suffixed:
+        return suffixed
+
     api_key = ""
     for var in ("ARVAN_API_KEY", "ARVAN_TOKEN", "ARVAN_STORAGE_API_KEY"):
         if os.environ.get(var):
@@ -134,7 +178,7 @@ def load_accounts(explicit_path: str | None = None) -> list[Account]:
         target = pathlib.Path(path).expanduser()
         if not target.exists():
             raise AccountsError(f"accounts file not found: {target}")
-        return parse_accounts(json.loads(target.read_text(encoding="utf-8")))
+        return parse_accounts(_read_json(target))
 
     inline = os.environ.get(INLINE_ENV)
     if inline and inline.strip():
@@ -145,9 +189,23 @@ def load_accounts(explicit_path: str | None = None) -> list[Account]:
 
     for candidate in SEARCH_PATHS:
         if candidate.exists():
-            return parse_accounts(json.loads(candidate.read_text(encoding="utf-8")))
+            return parse_accounts(_read_json(candidate))
 
     return _from_environment()
+
+
+def _read_json(target: pathlib.Path):
+    """Read an accounts file, turning any read/parse failure into AccountsError."""
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise AccountsError(f"could not read {target}: {exc}") from None
+    if not text.strip():
+        raise AccountsError(f"accounts file is empty: {target}")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise AccountsError(f"{target} is not valid JSON: {exc}") from None
 
 
 def select(accounts: list[Account], wanted: list[str] | None) -> list[Account]:

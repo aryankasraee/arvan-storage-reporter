@@ -169,9 +169,31 @@ python3 arvan_buckets.py --list-accounts
 python3 arvan_report.py --account classeh --account backup-acct --week
 ```
 
-ترتیب خوندن: `--accounts FILE`، بعد `ARVAN_ACCOUNTS_FILE`، بعد متغیر
-`ARVAN_ACCOUNTS` که همون JSON رو inline داره (برای داکر خوبه)، بعد
-`./accounts.json` و `~/.arvan-accounts.json`، و آخرش تک‌حسابیِ `ARVAN_API_KEY`.
+### همون چیز، توی .env
+
+اگه فایل جدا نمی‌خوای، برای هر حساب یه دسته متغیر بذار. alias همون چیزیه که
+بین `ARVAN_ACCOUNT_` و پسوند میاد — کوچک می‌شه و `_` به `-` تبدیل می‌شه:
+
+```
+ARVAN_ACCOUNT_CLASSEH_PANEL_TOKEN=Bearer xxxx
+ARVAN_ACCOUNT_CLASSEH_API_KEY=Apikey xxxx
+ARVAN_ACCOUNT_CLASSEH_LABEL=کلاسه — حساب اصلی
+
+ARVAN_ACCOUNT_DOVOM_PANEL_TOKEN=Bearer yyyy
+ARVAN_ACCOUNT_DOVOM_LABEL=حساب دوم
+```
+
+پسوندهای مجاز: `_API_KEY` `_PANEL_TOKEN` `_LABEL` `_BASE_URL` `_PANEL_URL`.
+
+یا همون JSON تک‌خطی، که تو `.env` هم جا می‌شه:
+
+```
+ARVAN_ACCOUNTS=[{"alias":"classeh","panelToken":"Bearer xxxx"},{"alias":"dovom","panelToken":"Bearer yyyy"}]
+```
+
+ترتیب خوندن: `--accounts FILE`، بعد `ARVAN_ACCOUNTS_FILE`، بعد `ARVAN_ACCOUNTS`،
+بعد `./accounts.json` و `~/.arvan-accounts.json`، بعد متغیرهای
+`ARVAN_ACCOUNT_<ALIAS>_*`، و آخرش تک‌حسابیِ `ARVAN_API_KEY`.
 
 حسابی که کلید لازمِ اون گزارش رو نداشته باشه رد می‌شه و اسمش گفته می‌شه —
 مثلاً حسابی که فقط `apiKey` داره تو گزارش باکت‌ها (که `panelToken` می‌خواد)
@@ -233,7 +255,7 @@ syntax دقیقش رو ننوشته. پس دو کار می‌کنیم:
 python3 -m unittest discover -s tests -t .
 ```
 
-۱۰۱ تست، بدون شبکه. تبدیل تقویم جلالی با مقادیر مرجع تست شده
+۱۰۷ تست، بدون شبکه. تبدیل تقویم جلالی با مقادیر مرجع تست شده
 (نوروز ۱۳۹۹ تا ۱۴۰۵، سال کبیسه‌ی ۱۴۰۳) و کل بازه‌ی ۲۰۱۸ تا ۲۰۲۸ round-trip می‌شه.
 
 ## ساختار
