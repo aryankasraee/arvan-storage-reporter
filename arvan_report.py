@@ -21,6 +21,10 @@ from arvan.report import build_report
 
 KEY_FILE = pathlib.Path.home() / ".arvan-api-key"
 
+# Sentinel for "--html" given without a value: the filename is derived from the
+# report range so repeated runs accumulate instead of overwriting each other.
+AUTO = "\x00auto"
+
 
 def read_api_key(cli_value: str | None) -> str:
     if cli_value:
@@ -58,9 +62,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="فقط این باکت (قابل تکرار)",
     )
-    p.add_argument("--json", nargs="?", const="-", help="خروجی JSON (فایل یا stdout)")
-    p.add_argument("--csv", nargs="?", const="-", help="خروجی CSV (فایل یا stdout)")
-    p.add_argument("--html", nargs="?", const="arvan-report.html", help="خروجی HTML")
+    p.add_argument(
+        "--json", nargs="?", const=AUTO, help="خروجی JSON (فایل، - برای stdout)"
+    )
+    p.add_argument(
+        "--csv", nargs="?", const=AUTO, help="خروجی CSV (فایل، - برای stdout)"
+    )
+    p.add_argument("--html", nargs="?", const=AUTO, help="خروجی HTML (فایل)")
+    p.add_argument(
+        "--outdir",
+        default=os.environ.get("ARVAN_REPORT_OUTDIR", ""),
+        help="پوشه‌ی خروجی برای مسیرهای نسبی (پیش‌فرض از ARVAN_REPORT_OUTDIR)",
+    )
     p.add_argument("--quiet", action="store_true", help="گزارش متنی را چاپ نکن")
     p.add_argument(
         "--calendar",
@@ -74,7 +87,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="واحد ثابت برای همه‌ی اعداد (پیش‌فرض: خودکار)",
     )
     p.add_argument("--api-key", help="کلید API (پیش‌فرض از ARVAN_API_KEY)")
-    p.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    p.add_argument(
+        "--base-url", default=os.environ.get("ARVAN_BASE_URL") or DEFAULT_BASE_URL
+    )
     p.add_argument("--timeout", type=float, default=30.0)
     p.add_argument("--workers", type=int, default=6, help="تعداد درخواست هم‌زمان")
     p.add_argument("--no-metrics", action="store_true", help="متریک باکت را نگیر")
@@ -104,11 +119,29 @@ def resolve_range(args) -> tuple:
     return dates.last_n_days(args.days)
 
 
+def resolve_output(target: str, ext: str, outdir: str, start, end) -> str:
+    """Turn a --json/--csv/--html value into a concrete path.
+
+    AUTO becomes `arvan-report_<start>_<end>.<ext>`; relative paths land in
+    --outdir when one is set. '-' means stdout and is passed through.
+    """
+    if target == "-":
+        return "-"
+    name = target
+    if target == AUTO:
+        name = f"arvan-report_{start.isoformat()}_{end.isoformat()}.{ext}"
+    path = pathlib.Path(name).expanduser()
+    if outdir and not path.is_absolute():
+        path = pathlib.Path(outdir).expanduser() / path
+    return str(path)
+
+
 def emit(target: str, content: str, label: str) -> None:
     if target == "-":
         sys.stdout.write(content if content.endswith("\n") else content + "\n")
         return
-    path = pathlib.Path(target).expanduser()
+    path = pathlib.Path(target)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     print(f"{label} نوشته شد: {path}", file=sys.stderr)
 
@@ -144,12 +177,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.quiet:
         sys.stdout.write(render.render_text(report, args.calendar, args.unit))
-    if args.json:
-        emit(args.json, render.render_json(report), "JSON")
-    if args.csv:
-        emit(args.csv, render.render_csv(report), "CSV")
-    if args.html:
-        emit(args.html, render.render_html(report, args.calendar, args.unit), "HTML")
+    for value, ext, label, body in (
+        (args.json, "json", "JSON", lambda: render.render_json(report)),
+        (args.csv, "csv", "CSV", lambda: render.render_csv(report)),
+        (
+            args.html,
+            "html",
+            "HTML",
+            lambda: render.render_html(report, args.calendar, args.unit),
+        ),
+    ):
+        if value:
+            emit(resolve_output(value, ext, args.outdir, start, end), body(), label)
 
     return 0
 

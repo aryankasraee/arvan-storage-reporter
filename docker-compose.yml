@@ -1,0 +1,37 @@
+name: arvan-usage-report
+
+x-common: &common
+  build:
+    context: .
+  image: arvan-usage-report:latest
+  env_file:
+    - .env
+  # Files land on the host as this UID/GID. On Linux set APP_UID/APP_GID in
+  # .env to your own `id -u` / `id -g`, otherwise the reports come out
+  # owned by another user.
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  volumes:
+    - ${PWD:-.}/storage:/app/storage
+
+services:
+  # One-shot run. Extra arguments override REPORT_ARGS from .env:
+  #   docker compose run --rm report --days 30 --html
+  report:
+    <<: *common
+    environment:
+      INTERVAL_SECONDS: "0"
+
+  # Long-running variant: repeats every SCHEDULER_INTERVAL_SECONDS.
+  #   docker compose --profile scheduler up -d
+  #
+  # The interval comes from its own variable on purpose. env_file wins over
+  # shell variables, so reusing INTERVAL_SECONDS here would inherit the 0 that
+  # keeps `report` one-shot — the container would exit immediately and
+  # restart: unless-stopped would spin.
+  scheduler:
+    <<: *common
+    profiles:
+      - scheduler
+    environment:
+      INTERVAL_SECONDS: "${SCHEDULER_INTERVAL_SECONDS:-86400}"
+    restart: unless-stopped

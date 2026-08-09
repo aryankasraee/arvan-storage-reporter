@@ -3,3 +3,6 @@ __pycache__/
 *.html
 *.csv
 .arvan-api-key
+.env
+storage/*
+!storage/.gitkeep

@@ -1,0 +1,12 @@
+.git
+.gitignore
+storage/
+tests/
+.env
+.env.example
+docker-compose.yml
+__pycache__/
+*.pyc
+*.html
+*.csv
+*.json
