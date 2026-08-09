@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""CLI for the Arvan Object Storage usage report.
+"""CLI for the account-wide Arvan Object Storage usage report.
+
+Account-wide on purpose: the public API's report endpoints ignore their
+`bucket` parameter and always answer for the whole account. Per-bucket
+figures come from arvan_buckets.py, which uses the panel API.
 
     export ARVAN_API_KEY="Apikey xxxxxxxx"
     python3 arvan_report.py                       # last 7 complete days
@@ -59,12 +63,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="هفته‌ی کامل قبل، شنبه تا جمعه",
     )
     p.add_argument(
-        "--bucket",
-        action="append",
-        default=[],
-        help="فقط این باکت (قابل تکرار)",
-    )
-    p.add_argument(
         "--json", nargs="?", const=AUTO, help="خروجی JSON (فایل، - برای stdout)"
     )
     p.add_argument(
@@ -105,16 +103,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--base-url", default=os.environ.get("ARVAN_BASE_URL") or DEFAULT_BASE_URL
     )
     p.add_argument("--timeout", type=float, default=30.0)
-    p.add_argument("--workers", type=int, default=6, help="تعداد درخواست هم‌زمان")
-    p.add_argument("--no-metrics", action="store_true", help="متریک باکت را نگیر")
-    p.add_argument("--no-operations", action="store_true", help="عملیات‌ها را نگیر")
-    p.add_argument(
-        "--date-filter-style",
-        choices=("repeat", "bracket", "filter", "colon", "none"),
-        default="repeat",
-        help="نحوه‌ی ارسال فیلتر تاریخ به API؛ فقط repeat واقعاً کار می‌کند"
-        " (خروجی همیشه سمت کلاینت هم فیلتر می‌شود)",
-    )
     return p
 
 
@@ -212,19 +200,10 @@ def run_account(account, args, start, end) -> int:
         api_key=account.api_key,
         base_url=account.base_url or args.base_url,
         timeout=args.timeout,
-        date_filter_style=args.date_filter_style,
     )
 
     try:
-        report = build_report(
-            client,
-            start,
-            end,
-            only_buckets=args.bucket or None,
-            with_metrics=not args.no_metrics,
-            with_operations=not args.no_operations,
-            workers=args.workers,
-        )
+        report = build_report(client, start, end)
     except AuthError as exc:
         print(
             f"[{account.alias}] کلید API قبول نشد (401): {exc.message}",

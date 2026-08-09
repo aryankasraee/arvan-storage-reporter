@@ -1,13 +1,16 @@
-"""Fetch and shape the usage report.
+"""Account-wide daily usage.
 
-Everything the renderers need lives in the dataclasses below; no rendering
-concern leaks in here, and no HTTP concern leaks out.
+Scope note: this is deliberately *not* per bucket. The public API's report
+endpoints ignore their `bucket` parameter — `usage-rate`, `operations` and
+`storage` all answer with the same account-wide numbers whether you name a
+bucket, name a different one, or name one that does not exist. Presenting
+those figures under a bucket heading would be a lie, so the per-bucket report
+lives in arvan/panel.py and uses the panel API instead.
 """
 
 from __future__ import annotations
 
 import datetime
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from . import dates
@@ -33,14 +36,14 @@ class DayUsage:
 
 
 @dataclass
-class BucketReport:
-    name: str
-    region: str = ""
-    region_type: str = ""
+class Report:
+    start: datetime.date
+    end: datetime.date
     days: list[DayUsage] = field(default_factory=list)
-    metrics: dict = field(default_factory=dict)
     operations: list[dict] = field(default_factory=list)
-    error: str = ""
+    storage: dict = field(default_factory=dict)
+    traffic: dict = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def total_upload(self) -> int:
@@ -61,27 +64,6 @@ class BucketReport:
     @property
     def peak_storage(self) -> int:
         return max((d.storage for d in self.days), default=0)
-
-    @property
-    def last_storage(self) -> int:
-        for day in reversed(self.days):
-            if not day.missing:
-                return day.storage
-        return 0
-
-
-@dataclass
-class Report:
-    start: datetime.date
-    end: datetime.date
-    buckets: list[BucketReport] = field(default_factory=list)
-    account_storage: dict = field(default_factory=dict)
-    account_traffic: dict = field(default_factory=dict)
-    warnings: list[str] = field(default_factory=list)
-
-    @property
-    def dates(self) -> list[datetime.date]:
-        return dates.date_range(self.start, self.end)
 
 
 def parse_report_date(value) -> datetime.date | None:
@@ -113,15 +95,16 @@ def build_days(
 ) -> list[DayUsage]:
     """Map API rows onto every day in the range, zero-filling the gaps.
 
-    The range is re-applied here on purpose: the server-side date filter
-    syntax is not pinned by the spec, so its result is never trusted.
+    The range is re-applied here on purpose. Only
+    `reportDate=gte:X&reportDate=lte:Y` is honoured server-side, and that is
+    not in the spec, so the response is never trusted to be the range asked
+    for.
     """
     by_date: dict[datetime.date, DayUsage] = {}
     for row in rows:
         day = parse_report_date(row.get("reportDate"))
         if day is None or day < start or day > end:
             continue
-        existing = by_date.get(day)
         usage = DayUsage(
             date=day,
             upload=_to_int(row.get("uploadBytes")),
@@ -129,6 +112,7 @@ def build_days(
             cached=_to_int(row.get("cachedTrafficBytes")),
             storage=_to_int(row.get("storageBytes")),
         )
+        existing = by_date.get(day)
         if existing is None:
             by_date[day] = usage
         else:  # more than one row per day: sum traffic, keep the larger storage
@@ -137,89 +121,38 @@ def build_days(
             existing.cached += usage.cached
             existing.storage = max(existing.storage, usage.storage)
 
-    out = []
-    for day in dates.date_range(start, end):
-        out.append(by_date.get(day) or DayUsage(date=day, missing=True))
-    return out
+    return [
+        by_date.get(day) or DayUsage(date=day, missing=True)
+        for day in dates.date_range(start, end)
+    ]
 
 
 def build_report(
-    client: Client,
-    start: datetime.date,
-    end: datetime.date,
-    only_buckets: list[str] | None = None,
-    with_metrics: bool = True,
-    with_operations: bool = True,
-    workers: int = 6,
+    client: Client, start: datetime.date, end: datetime.date
 ) -> Report:
     report = Report(start=start, end=end)
     start_s, end_s = start.isoformat(), end.isoformat()
 
     try:
-        raw_buckets = client.list_buckets()
+        rows = client.usage_rate(start_s, end_s)
     except AuthError:
         raise
     except ApiError as exc:
-        report.warnings.append(f"لیست باکت‌ها نیامد: {exc.message}")
-        raw_buckets = []
-
-    wanted = {b.lower() for b in only_buckets} if only_buckets else None
-    selected = []
-    for item in raw_buckets:
-        name = item.get("name") or ""
-        if not name:
-            continue
-        if wanted and name.lower() not in wanted:
-            continue
-        selected.append(
-            BucketReport(
-                name=name,
-                region=item.get("region") or "",
-                region_type=item.get("regionType") or "",
-            )
-        )
-
-    # A name passed with --bucket that the account does not list is still
-    # queried; the report should say "no such bucket" rather than stay silent.
-    if wanted:
-        known = {b.name.lower() for b in selected}
-        for name in only_buckets or []:
-            if name.lower() not in known:
-                selected.append(BucketReport(name=name))
-
-    def fill(bucket: BucketReport) -> BucketReport:
-        try:
-            rows = client.usage_rate(start_s, end_s, bucket.name)
-            bucket.days = build_days(rows, start, end)
-        except ApiError as exc:
-            bucket.error = exc.message or str(exc)
-            bucket.days = build_days([], start, end)
-            return bucket
-
-        if with_metrics:
-            try:
-                bucket.metrics = client.bucket_metrics(bucket.name)
-            except ApiError:
-                bucket.metrics = {}
-        if with_operations:
-            try:
-                bucket.operations = client.operations(start_s, end_s, bucket.name)
-            except ApiError:
-                bucket.operations = []
-        return bucket
-
-    if selected:
-        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            report.buckets = list(pool.map(fill, selected))
+        report.warnings.append(f"گزارش روزانه نیامد: {exc.message}")
+        rows = []
+    report.days = build_days(rows, start, end)
 
     try:
-        report.account_storage = client.storage_usage()
+        report.operations = client.operations(start_s, end_s)
     except ApiError as exc:
-        report.warnings.append(f"گزارش کل استوریج نیامد: {exc.message}")
+        report.warnings.append(f"گزارش عملیات نیامد: {exc.message}")
     try:
-        report.account_traffic = client.traffic_usage(start_s, end_s)
+        report.storage = client.storage_usage()
     except ApiError as exc:
-        report.warnings.append(f"گزارش کل ترافیک نیامد: {exc.message}")
+        report.warnings.append(f"گزارش حجم نیامد: {exc.message}")
+    try:
+        report.traffic = client.traffic_usage(start_s, end_s)
+    except ApiError as exc:
+        report.warnings.append(f"گزارش ترافیک نیامد: {exc.message}")
 
-    report.buckets.sort(key=lambda b: b.total_traffic, reverse=True)
     return report

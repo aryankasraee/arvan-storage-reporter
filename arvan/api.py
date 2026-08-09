@@ -1,7 +1,13 @@
-"""Thin client for the Arvan Object Storage API (storage-1.0.0).
+"""Thin client for the public Arvan Object Storage API (storage-1.0.0).
 
 Only stdlib. Every call goes through `_get`, which handles auth, retries and
 error mapping so callers deal with plain dicts/lists.
+
+Everything here is account-wide. The report endpoints accept a `bucket`
+parameter per the spec but ignore it — measured against the live API on
+2026-08-09, `usage-rate`, `operations` and `storage` return byte-identical
+payloads for a real bucket, a different real bucket, and one that does not
+exist. Per-bucket figures come from arvan/panel.py.
 """
 
 from __future__ import annotations
@@ -34,7 +40,6 @@ class Client:
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 30.0,
         retries: int = 3,
-        date_filter_style: str = "repeat",
     ):
         if not api_key:
             raise ValueError("api key is empty")
@@ -46,36 +51,31 @@ class Client:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.retries = retries
-        self.date_filter_style = date_filter_style
 
     # ------------------------------------------------------------------ http
 
-    def _get(self, path: str, params=None, headers: dict | None = None):
-        """GET a path. `params` may be a dict or a list of (key, value) pairs;
-        pairs allow a key to repeat, which the date filter needs."""
+    def _get(self, path: str, params=None):
+        """GET a path. `params` is a list of (key, value) pairs, because the
+        date filter needs the same key twice."""
         url = f"{self.base_url}{path}"
         if params:
-            pairs = params.items() if isinstance(params, dict) else params
-            flat = [(k, v) for k, v in pairs if v is not None]
+            flat = [(k, v) for k, v in params if v is not None]
             if flat:
                 url = f"{url}?{urllib.parse.urlencode(flat)}"
 
-        req_headers = {
+        headers = {
             "authorization": self.api_key,
             "accept": "application/json",
             "user-agent": "arvan-usage-report/1.0",
         }
-        if headers:
-            req_headers.update(headers)
 
         last_error = None
         for attempt in range(self.retries):
-            req = urllib.request.Request(url, headers=req_headers, method="GET")
+            req = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read().decode("utf-8")
-                    ctype = resp.headers.get("content-type", "")
-                    if "json" not in ctype:
+                    if "json" not in resp.headers.get("content-type", ""):
                         return {"raw": raw}
                     return json.loads(raw) if raw.strip() else {}
             except urllib.error.HTTPError as exc:
@@ -95,108 +95,35 @@ class Client:
 
         raise last_error or ApiError(0, "request failed")
 
-    def _date_params(self, start: str, end: str) -> list:
-        """Build the reportDate range params as (key, value) pairs.
+    @staticmethod
+    def _date_params(start: str, end: str) -> list:
+        """The one date-range form the API honours.
 
-        Measured against the live API on 2026-08-09:
-
-            reportDate=gte:X&reportDate=lte:Y   -> honoured, exact range
-            reportDate=gte:X                    -> honoured
-            reportDate[gte]=X                   -> ignored, full history
-            filter[reportDate][gte]=X           -> ignored, full history
-            reportDate=gte:X,lte:Y              -> HTML error page
-
-        So the repeated-parameter form is the default. Callers still re-filter
-        the response client-side, because none of this is in the spec and it
-        can change under us.
+        Measured on 2026-08-09: repeating the key works and returns exactly
+        the range asked for, while `reportDate[gte]=` and
+        `filter[reportDate][gte]=` are ignored (full history comes back) and
+        `reportDate=gte:X,lte:Y` returns an HTML error page. Callers re-filter
+        the response anyway, since none of this is in the spec.
         """
-        style = self.date_filter_style
-        if style == "repeat":
-            return [("reportDate", f"gte:{start}"), ("reportDate", f"lte:{end}")]
-        if style == "bracket":
-            return [("reportDate[gte]", start), ("reportDate[lte]", end)]
-        if style == "filter":
-            return [("filter[reportDate][gte]", start), ("filter[reportDate][lte]", end)]
-        if style == "colon":
-            return [("reportDate", f"gte:{start},lte:{end}")]
-        if style == "none":
-            return []
-        raise ValueError(f"unknown date filter style: {style}")
-
-    # --------------------------------------------------------------- buckets
-
-    def list_buckets(self, per_page: int = 1000) -> list[dict]:
-        """All buckets on the account.
-
-        The live API ignores page/perPage entirely: it returns the full list
-        every time and leaves `meta` null. Paging blindly therefore fetches
-        the same thousands of rows over and over, so the loop stops as soon as
-        a page adds no new bucket name, and only continues at all when the
-        server reports real pagination.
-        """
-        out: list[dict] = []
-        seen: set[str] = set()
-        page = 1
-        while page <= 100:
-            payload = self._get("/v1/buckets", {"perPage": per_page, "page": page})
-            data = payload.get("data") or []
-            fresh = [b for b in data if b.get("name") and b["name"] not in seen]
-            seen.update(b["name"] for b in fresh)
-            out.extend(fresh)
-
-            pagination = (payload.get("meta") or {}).get("pagination") or {}
-            last_page = pagination.get("lastPage")
-            if not fresh or not last_page or page >= last_page:
-                break
-            page += 1
-        return out
-
-    def bucket_info(self, bucket: str) -> dict:
-        """Size and object count for one bucket."""
-        payload = self._get(f"/v1/buckets/{urllib.parse.quote(bucket)}")
-        return payload.get("data") or {}
-
-    def bucket_metrics(self, bucket: str) -> dict:
-        """Bucket snapshot: object count, size, per-type request counters.
-
-        The spec declares X-AR-View-Type as a query parameter despite the
-        header-ish name, so it is sent both ways.
-        """
-        payload = self._get(
-            f"/v1/buckets/{urllib.parse.quote(bucket)}",
-            {"X-AR-View-Type": "metrics"},
-            {"X-AR-View-Type": "metrics"},
-        )
-        return payload.get("data") or {}
+        return [("reportDate", f"gte:{start}"), ("reportDate", f"lte:{end}")]
 
     # --------------------------------------------------------------- reports
 
-    def usage_rate(self, start: str, end: str, bucket: str | None = None) -> list[dict]:
-        params = self._date_params(start, end)
-        if bucket:
-            params.append(("bucket", bucket))
-        payload = self._get("/v1/reports/usage-rate", params)
+    def usage_rate(self, start: str, end: str) -> list[dict]:
+        """Daily traffic and storage for the whole account."""
+        payload = self._get("/v1/reports/usage-rate", self._date_params(start, end))
         return payload.get("data") or []
 
-    def operations(self, start: str, end: str, bucket: str | None = None) -> list[dict]:
-        params = self._date_params(start, end)
-        if bucket:
-            params.append(("bucket", bucket))
-        payload = self._get("/v1/reports/operations", params)
+    def operations(self, start: str, end: str) -> list[dict]:
+        payload = self._get("/v1/reports/operations", self._date_params(start, end))
         return payload.get("data") or []
 
-    def storage_usage(self, bucket: str | None = None) -> dict:
-        params = {}
-        if bucket:
-            params["bucket"] = bucket
-        payload = self._get("/v1/reports/storage", params)
+    def storage_usage(self) -> dict:
+        payload = self._get("/v1/reports/storage")
         return payload.get("data") or {}
 
-    def traffic_usage(self, start: str, end: str, bucket: str | None = None) -> dict:
-        params = self._date_params(start, end)
-        if bucket:
-            params.append(("bucket", bucket))
-        payload = self._get("/v1/reports/traffic", params)
+    def traffic_usage(self, start: str, end: str) -> dict:
+        payload = self._get("/v1/reports/traffic", self._date_params(start, end))
         return payload.get("data") or {}
 
 
@@ -208,9 +135,11 @@ def _extract_message(body: str) -> str:
     if not isinstance(parsed, dict):
         return ""
     message = parsed.get("message") or ""
-    errors = parsed.get("errors") or []
-    reasons = [e.get("reason", "") for e in errors if isinstance(e, dict)]
-    reasons = [r for r in reasons if r]
+    reasons = [
+        e.get("reason", "")
+        for e in (parsed.get("errors") or [])
+        if isinstance(e, dict) and e.get("reason")
+    ]
     if reasons:
         return f"{message} ({', '.join(reasons)})".strip()
     return message

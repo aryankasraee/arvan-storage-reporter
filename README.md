@@ -1,7 +1,16 @@
 # arvan-usage-report
 
-گزارش روزانه‌ی ترافیک و حجم باکت‌های ابر آروان (Object Storage API v1.0.0).
-فقط پایتون ۳ و کتابخانه‌ی استاندارد — چیزی نصب نمی‌خواد.
+گزارش مصرف ابر آروان. فقط پایتون ۳ و کتابخانه‌ی استاندارد — چیزی نصب نمی‌خواد.
+
+دو تا ابزار، چون دو تا منبع داده هست:
+
+| ابزار | چی می‌ده | با چی |
+|---|---|---|
+| `arvan_report.py` | ترافیک و حجم **روزانه‌ی کل حساب** | `apiKey` |
+| `arvan_buckets.py` | مصرف **به تفکیک باکت** | `panelToken` |
+
+جدا بودنشون دلیل داره: API عمومی گزارش به تفکیک باکت نمی‌ده. پارامتر `bucket`
+رو روی `/v1/reports/*` نادیده می‌گیره و همیشه عدد کل حساب رو برمی‌گردونه.
 
 ## راه‌اندازی
 
@@ -20,7 +29,6 @@ python3 arvan_report.py --week                # هفته‌ی کامل قبل، 
 python3 arvan_report.py --days 30
 python3 arvan_report.py --from 1405-05-10 --to 1405-05-16   # جلالی
 python3 arvan_report.py --from 2026-08-01 --to 2026-08-07   # میلادی
-python3 arvan_report.py --bucket media-prod --bucket backups
 python3 arvan_report.py --html report.html --csv report.csv --quiet
 python3 arvan_report.py --json - | jq '.buckets[].totals'
 ```
@@ -37,14 +45,13 @@ python3 arvan_report.py --json - | jq '.buckets[].totals'
 | `--days N` | N روز کامل اخیر (پیش‌فرض ۷) |
 | `--week` | شنبه تا جمعه‌ی هفته‌ی گذشته |
 | `--from` / `--to` | بازه‌ی دلخواه، هر دو با هم |
-| `--bucket NAME` | فقط این باکت، قابل تکرار |
 | `--calendar jalali\|gregorian\|both` | تقویم تاریخ‌ها (پیش‌فرض both) |
 | `--unit GB` | همه‌ی اعداد با یک واحد ثابت |
 | `--json` / `--csv` / `--html` | خروجی فایل، یا `-` برای stdout |
 | `--outdir DIR` | مسیرهای نسبی خروجی توی این پوشه بیفتن |
 | `--quiet` | گزارش متنی رو چاپ نکن |
-| `--no-metrics` / `--no-operations` | درخواست‌های اضافه رو نزن (سریع‌تر) |
-| `--workers N` | تعداد باکت هم‌زمان (پیش‌فرض ۶) |
+| `--account ALIAS` | فقط این حساب، قابل تکرار |
+| `--tag NAME` | برچسب دستی روی اسم فایل |
 
 ## Docker
 
@@ -61,7 +68,7 @@ docker compose run --rm report
 
 ```bash
 docker compose run --rm report --days 30 --html --calendar jalali
-docker compose run --rm report --bucket media-prod --json -   # روی stdout
+docker compose run --rm report --account technical --json -   # روی stdout
 ```
 
 ### اجرای دوره‌ای
@@ -238,16 +245,16 @@ SCHEDULER_INTERVAL_SECONDS=3600 docker compose --profile daily up -d
 
 ## نکته‌ی مهم درباره‌ی فیلتر تاریخ
 
-spec فقط نوشته `reportDate` از عملگرهای gte و lte پشتیبانی می‌کنه، ولی
-syntax دقیقش رو ننوشته. پس دو کار می‌کنیم:
+spec نوشته `reportDate` از gte و lte پشتیبانی می‌کنه ولی syntax رو ننوشته.
+تست کردم: فقط `reportDate=gte:X&reportDate=lte:Y` کار می‌کنه. شکل براکتی
+(`reportDate[gte]=`) و `filter[reportDate][gte]=` نادیده گرفته می‌شن و کل
+تاریخچه رو برمی‌گردونن، و `reportDate=gte:X,lte:Y` صفحه‌ی خطای HTML می‌ده.
 
-1. پیش‌فرض `reportDate[gte]=...&reportDate[lte]=...` فرستاده می‌شه.
-   با `--date-filter-style filter|colon|none` می‌تونی عوضش کنی.
-2. **جواب همیشه سمت کلاینت دوباره فیلتر می‌شه.** اگه سرور پارامتر رو
-   نادیده بگیره، گزارش باز هم فقط بازه‌ی خواسته‌شده رو نشون می‌ده.
+چون هیچ‌کدوم از این‌ها تو spec نیست، **خروجی همیشه سمت کلاینت هم فیلتر می‌شه.**
+اگه فردا رفتار سرور عوض شد، گزارش باز هم فقط بازه‌ی خواسته‌شده رو نشون می‌ده.
 
-روزهایی که API هیچ رکوردی براشون برنگردونه صفر حساب می‌شن و با `*`
-(یا ردیف کم‌رنگ در HTML) علامت می‌خورن — تا با «مصرف صفر» قاطی نشن.
+روزهایی که API رکوردی برنگردونه صفر حساب می‌شن و با `*` (یا ردیف کم‌رنگ در
+HTML) علامت می‌خورن — تا با «مصرف صفر» قاطی نشن.
 
 ## تست
 
@@ -255,7 +262,7 @@ syntax دقیقش رو ننوشته. پس دو کار می‌کنیم:
 python3 -m unittest discover -s tests -t .
 ```
 
-۱۰۷ تست، بدون شبکه. تبدیل تقویم جلالی با مقادیر مرجع تست شده
+۱۰۸ تست، بدون شبکه. تبدیل تقویم جلالی با مقادیر مرجع تست شده
 (نوروز ۱۳۹۹ تا ۱۴۰۵، سال کبیسه‌ی ۱۴۰۳) و کل بازه‌ی ۲۰۱۸ تا ۲۰۲۸ round-trip می‌شه.
 
 ## ساختار
