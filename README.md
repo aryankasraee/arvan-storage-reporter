@@ -93,6 +93,55 @@ docker compose --profile scheduler logs -f scheduler
 `SOMEVAR=x docker compose up` چیزی رو که توی `.env` هست عوض نمی‌کنه —
 `.env` رو ویرایش کن یا برای اجرای تکی از `docker compose run -e VAR=x` استفاده کن.
 
+## گزارش به تفکیک باکت (arvan_buckets.py)
+
+API عمومی هیچ گزارشی به تفکیک باکت نمی‌ده — پارامتر `bucket` رو روی
+`/v1/reports/*` نادیده می‌گیره و همیشه عدد کل حساب رو برمی‌گردونه. این با تست
+ثابت شده: پاسخ برای `bucket=A` و `bucket=B` و حتی یک باکت ناموجود بایت‌به‌بایت
+یکسانه. `/v1/buckets/{name}/metrics` هم `404` می‌ده.
+
+پس عدد هر باکت از API پنل میاد:
+
+```
+GET https://api.arvanstorage.ir/panel/v1/dashboard/general/buckets/
+```
+
+یک درخواست، همه‌ی باکت‌ها، هرکدوم با `storage_bytes` و
+`download_traffic_bytes` و `upload_traffic_bytes` و `total_objects`.
+
+```bash
+export ARVAN_PANEL_TOKEN="Bearer xxxx"     # از DevTools روی panel.arvancloud.ir
+python3 arvan_buckets.py --outdir ./storage --html --csv --json
+python3 arvan_buckets.py --list
+python3 arvan_buckets.py --diff storage/snapshots/A.json storage/snapshots/B.json
+```
+
+### شمارنده‌ها ماه شمسی‌ان
+
+`download_traffic_bytes` یعنی **از اول ماه شمسی تا حالا**، نه مادام‌العمر و نه
+پنجره‌ی متحرک. این رو اندازه گرفتم: جمع این فیلد روی همه‌ی باکت‌ها دقیقاً برابر
+شد با ترافیک دانلود کل حساب از ۱ مرداد ۱۴۰۵ (۲۰۲۶-۰۷-۲۳) تا امروز —
+1351.49 GB در برابر 1351.49 GB.
+
+دو تا نتیجه داره:
+
+1. یک اجرا = مصرف از اول ماه تا الان.
+2. مصرف یک بازه‌ی کوتاه‌تر = تفاضل دو snapshot.
+
+برای همین هر اجرا یه snapshot توی `storage/snapshots/` می‌ذاره و اگه snapshot
+قبلی‌ای باشه، مصرف بین اون دو تا رو هم چاپ می‌کنه. امروز یه بار بزن، فردا یه بار
+دیگه — اجرای دوم بهت می‌گه هر باکت توی اون یک روز چقدر مصرف کرده.
+
+سر ماه شمسی شمارنده صفر می‌شه. کد کاهش عدد رو ریست تشخیص می‌ده (نه مصرف منفی) و
+تو گزارش علامت می‌زنه.
+
+### با Docker
+
+```bash
+docker compose run --rm buckets              # یک بار
+docker compose --profile daily up -d         # هر روز، تاریخچه خودش ساخته می‌شه
+```
+
 ## چی گزارش می‌ده
 
 برای هر باکت، به تفکیک روز با اسم روز فارسی:
@@ -125,7 +174,7 @@ syntax دقیقش رو ننوشته. پس دو کار می‌کنیم:
 python3 -m unittest discover -s tests -t .
 ```
 
-۵۷ تست، بدون شبکه. تبدیل تقویم جلالی با مقادیر مرجع تست شده
+۸۰ تست، بدون شبکه. تبدیل تقویم جلالی با مقادیر مرجع تست شده
 (نوروز ۱۳۹۹ تا ۱۴۰۵، سال کبیسه‌ی ۱۴۰۳) و کل بازه‌ی ۲۰۱۸ تا ۲۰۲۸ round-trip می‌شه.
 
 ## ساختار
@@ -136,6 +185,9 @@ arvan/api.py        کلاینت HTTP، retry و نگاشت خطا
 arvan/dates.py      تبدیل جلالی/میلادی، اسم روز، ساخت بازه
 arvan/report.py     جمع‌آوری و شکل‌دهی داده
 arvan/render.py     خروجی متن / JSON / CSV / HTML
+arvan_buckets.py    CLI گزارش به تفکیک باکت (API پنل)
+arvan/panel.py      کلاینت پنل، snapshot و تفاضل
+arvan/panel_render.py خروجی گزارش باکت‌ها
 Dockerfile
 docker-compose.yml  سرویس report (یک‌بار) و scheduler (دوره‌ای)
 docker/entrypoint.sh

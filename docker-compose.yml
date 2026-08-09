@@ -35,3 +35,26 @@ services:
     environment:
       INTERVAL_SECONDS: "${SCHEDULER_INTERVAL_SECONDS:-86400}"
     restart: unless-stopped
+
+  # Per-bucket report from the panel API. Every run stores a snapshot under
+  # storage/snapshots and, when an earlier one exists, also reports what each
+  # bucket used in between.
+  #   docker compose run --rm buckets
+  buckets:
+    <<: *common
+    environment:
+      INTERVAL_SECONDS: "0"
+      REPORT_SCRIPT: arvan_buckets.py
+      REPORT_ARGS: ${BUCKETS_ARGS:---html --csv --json --top 50}
+
+  # Same, on a timer, so the snapshot history builds up on its own.
+  #   docker compose --profile daily up -d
+  buckets-daily:
+    <<: *common
+    profiles:
+      - daily
+    environment:
+      INTERVAL_SECONDS: "${SCHEDULER_INTERVAL_SECONDS:-86400}"
+      REPORT_SCRIPT: arvan_buckets.py
+      REPORT_ARGS: ${BUCKETS_ARGS:---html --csv --json --top 50}
+    restart: unless-stopped

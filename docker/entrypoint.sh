@@ -6,17 +6,18 @@
 #   INTERVAL_SECONDS=86400                            -> repeat forever
 set -eu
 
+REPORT_SCRIPT=${REPORT_SCRIPT:-arvan_report.py}
 REPORT_ARGS=${REPORT_ARGS:-"--week --html --csv --json"}
 INTERVAL_SECONDS=${INTERVAL_SECONDS:-0}
 
 if [ "$#" -gt 0 ]; then
-    exec python3 /app/arvan_report.py "$@"
+    exec python3 "/app/$REPORT_SCRIPT" "$@"
 fi
 
 run_once() {
     # REPORT_ARGS is deliberately unquoted: it carries several flags.
     # shellcheck disable=SC2086
-    python3 /app/arvan_report.py $REPORT_ARGS
+    python3 "/app/$REPORT_SCRIPT" $REPORT_ARGS
 }
 
 case "$INTERVAL_SECONDS" in

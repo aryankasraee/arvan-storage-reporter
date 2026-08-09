@@ -15,7 +15,7 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY arvan/ ./arvan/
-COPY arvan_report.py README.md ./
+COPY arvan_report.py arvan_buckets.py README.md ./
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint
 
 # The storage dir is normally a bind mount; this is the fallback so the image

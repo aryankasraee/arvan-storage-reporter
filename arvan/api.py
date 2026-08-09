@@ -34,7 +34,7 @@ class Client:
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 30.0,
         retries: int = 3,
-        date_filter_style: str = "bracket",
+        date_filter_style: str = "repeat",
     ):
         if not api_key:
             raise ValueError("api key is empty")
@@ -50,11 +50,15 @@ class Client:
 
     # ------------------------------------------------------------------ http
 
-    def _get(self, path: str, params: dict | None = None, headers: dict | None = None):
+    def _get(self, path: str, params=None, headers: dict | None = None):
+        """GET a path. `params` may be a dict or a list of (key, value) pairs;
+        pairs allow a key to repeat, which the date filter needs."""
         url = f"{self.base_url}{path}"
         if params:
-            flat = {k: v for k, v in params.items() if v is not None}
-            url = f"{url}?{urllib.parse.urlencode(flat)}"
+            pairs = params.items() if isinstance(params, dict) else params
+            flat = [(k, v) for k, v in pairs if v is not None]
+            if flat:
+                url = f"{url}?{urllib.parse.urlencode(flat)}"
 
         req_headers = {
             "authorization": self.api_key,
@@ -91,43 +95,66 @@ class Client:
 
         raise last_error or ApiError(0, "request failed")
 
-    def _date_params(self, start: str, end: str) -> dict:
-        """Build the reportDate range params.
+    def _date_params(self, start: str, end: str) -> list:
+        """Build the reportDate range params as (key, value) pairs.
 
-        The spec only says "supports gte, lte operators" without pinning the
-        syntax, so the style is switchable and callers always re-filter the
-        response client-side.
+        Measured against the live API on 2026-08-09:
+
+            reportDate=gte:X&reportDate=lte:Y   -> honoured, exact range
+            reportDate=gte:X                    -> honoured
+            reportDate[gte]=X                   -> ignored, full history
+            filter[reportDate][gte]=X           -> ignored, full history
+            reportDate=gte:X,lte:Y              -> HTML error page
+
+        So the repeated-parameter form is the default. Callers still re-filter
+        the response client-side, because none of this is in the spec and it
+        can change under us.
         """
-        if self.date_filter_style == "bracket":
-            return {"reportDate[gte]": start, "reportDate[lte]": end}
-        if self.date_filter_style == "filter":
-            return {"filter[reportDate][gte]": start, "filter[reportDate][lte]": end}
-        if self.date_filter_style == "colon":
-            return {"reportDate": f"gte:{start},lte:{end}"}
-        if self.date_filter_style == "none":
-            return {}
-        raise ValueError(f"unknown date filter style: {self.date_filter_style}")
+        style = self.date_filter_style
+        if style == "repeat":
+            return [("reportDate", f"gte:{start}"), ("reportDate", f"lte:{end}")]
+        if style == "bracket":
+            return [("reportDate[gte]", start), ("reportDate[lte]", end)]
+        if style == "filter":
+            return [("filter[reportDate][gte]", start), ("filter[reportDate][lte]", end)]
+        if style == "colon":
+            return [("reportDate", f"gte:{start},lte:{end}")]
+        if style == "none":
+            return []
+        raise ValueError(f"unknown date filter style: {style}")
 
     # --------------------------------------------------------------- buckets
 
-    def list_buckets(self, per_page: int = 100) -> list[dict]:
+    def list_buckets(self, per_page: int = 1000) -> list[dict]:
+        """All buckets on the account.
+
+        The live API ignores page/perPage entirely: it returns the full list
+        every time and leaves `meta` null. Paging blindly therefore fetches
+        the same thousands of rows over and over, so the loop stops as soon as
+        a page adds no new bucket name, and only continues at all when the
+        server reports real pagination.
+        """
         out: list[dict] = []
+        seen: set[str] = set()
         page = 1
-        while True:
+        while page <= 100:
             payload = self._get("/v1/buckets", {"perPage": per_page, "page": page})
             data = payload.get("data") or []
-            out.extend(data)
+            fresh = [b for b in data if b.get("name") and b["name"] not in seen]
+            seen.update(b["name"] for b in fresh)
+            out.extend(fresh)
+
             pagination = (payload.get("meta") or {}).get("pagination") or {}
             last_page = pagination.get("lastPage")
-            if last_page:
-                if page >= last_page:
-                    break
-            elif len(data) < per_page:
+            if not fresh or not last_page or page >= last_page:
                 break
             page += 1
-            if page > 200:  # safety valve against a server that never paginates
-                break
         return out
+
+    def bucket_info(self, bucket: str) -> dict:
+        """Size and object count for one bucket."""
+        payload = self._get(f"/v1/buckets/{urllib.parse.quote(bucket)}")
+        return payload.get("data") or {}
 
     def bucket_metrics(self, bucket: str) -> dict:
         """Bucket snapshot: object count, size, per-type request counters.
@@ -147,14 +174,14 @@ class Client:
     def usage_rate(self, start: str, end: str, bucket: str | None = None) -> list[dict]:
         params = self._date_params(start, end)
         if bucket:
-            params["bucket"] = bucket
+            params.append(("bucket", bucket))
         payload = self._get("/v1/reports/usage-rate", params)
         return payload.get("data") or []
 
     def operations(self, start: str, end: str, bucket: str | None = None) -> list[dict]:
         params = self._date_params(start, end)
         if bucket:
-            params["bucket"] = bucket
+            params.append(("bucket", bucket))
         payload = self._get("/v1/reports/operations", params)
         return payload.get("data") or []
 
@@ -168,7 +195,7 @@ class Client:
     def traffic_usage(self, start: str, end: str, bucket: str | None = None) -> dict:
         params = self._date_params(start, end)
         if bucket:
-            params["bucket"] = bucket
+            params.append(("bucket", bucket))
         payload = self._get("/v1/reports/traffic", params)
         return payload.get("data") or {}
 
