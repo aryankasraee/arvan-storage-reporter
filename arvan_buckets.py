@@ -79,8 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--timeline",
         action="store_true",
-        help="خط زمانی مصرف هر باکت روی همه‌ی snapshotهای ذخیره‌شده"
+        help="فقط خط زمانی، از روی snapshotهای ذخیره‌شده"
         " (بدون شبکه، snapshot جدید نمی‌گیرد)",
+    )
+    p.add_argument(
+        "--no-timeline",
+        action="store_true",
+        help="خط زمانی را در اجرای عادی نساز",
     )
     p.add_argument("--top", type=int, default=50, help="چند باکت در خروجی متنی (0=همه)")
     p.add_argument("--unit", choices=("B", "KB", "MB", "GB", "TB"))
@@ -167,9 +172,9 @@ def report_month(snap, args, alias: str) -> None:
                 args.html,
                 "html",
                 "HTML",
-                lambda: panel_render.render_month_html(
-                    snap, max(args.top, 200), args.unit
-                ),
+                # 0 = every bucket. --top trims the terminal only; a file is
+                # meant to be the complete record.
+                lambda: panel_render.render_month_html(snap, 0, args.unit),
             ),
         ],
     )
@@ -189,9 +194,7 @@ def report_diff(diff, args, alias: str) -> None:
                 args.html,
                 "html",
                 "HTML",
-                lambda: panel_render.render_diff_html(
-                    diff, max(args.top, 200), args.unit
-                ),
+                lambda: panel_render.render_diff_html(diff, 0, args.unit),
             ),
         ],
     )
@@ -211,9 +214,7 @@ def report_timeline(line, args, alias: str) -> None:
                 args.html,
                 "html",
                 "HTML",
-                lambda: panel_render.render_timeline_html(
-                    line, max(args.top, 200), args.unit
-                ),
+                lambda: panel_render.render_timeline_html(line, 0, args.unit),
             ),
         ],
     )
@@ -241,7 +242,11 @@ def run_account(account, args) -> int:
         print(f"[{account.alias}] خطای پنل: {exc}", file=sys.stderr)
         return 1
 
-    snap = panel.snapshot_from_rows(rows, datetime.datetime.now())
+    # Second precision: snapshots round-trip through isoformat(timespec="seconds"),
+    # and microseconds would make a reloaded snapshot look like a different one.
+    snap = panel.snapshot_from_rows(
+        rows, datetime.datetime.now().replace(microsecond=0)
+    )
     print(f"[{account.alias}] {len(snap.buckets):,} باکت گرفته شد.", file=sys.stderr)
 
     snap_dir = snapshot_dir_for(args, account.alias)
@@ -272,6 +277,16 @@ def run_account(account, args) -> int:
             " نشان می‌دهد.",
             file=sys.stderr,
         )
+
+    if not args.no_timeline:
+        # Every interval on record, including the one this run just closed.
+        line = panel.load_timeline(snap_dir, account.alias, extra=snap)
+        if line.intervals:
+            print(
+                f"[{account.alias}] خط زمانی روی {len(line.intervals)} بازه",
+                file=sys.stderr,
+            )
+            report_timeline(line, args, account.alias)
     return 0
 
 

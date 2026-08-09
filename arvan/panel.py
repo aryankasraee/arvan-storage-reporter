@@ -328,7 +328,10 @@ def build_timeline(snapshots: list[Snapshot], alias: str = "") -> Timeline:
     Fewer than two snapshots means no interval exists yet, so the timeline
     comes back empty rather than pretending a single reading is usage.
     """
-    ordered = sorted(snapshots, key=lambda s: s.taken_at)
+    # Two readings with the same timestamp are the same reading; keeping both
+    # would add a zero-width interval column.
+    unique = {s.taken_at: s for s in snapshots}
+    ordered = [unique[k] for k in sorted(unique)]
     line = Timeline(alias=alias)
     if len(ordered) < 2:
         return line
@@ -361,13 +364,23 @@ def build_timeline(snapshots: list[Snapshot], alias: str = "") -> Timeline:
     return line
 
 
-def load_timeline(directory, alias: str = "") -> Timeline:
+def load_timeline(directory, alias: str = "", extra: Snapshot | None = None) -> Timeline:
+    """Timeline over every stored snapshot, plus one held in memory.
+
+    `extra` covers the run that has just fetched a snapshot: it belongs in the
+    timeline even when --no-save keeps it off disk, and passing it avoids
+    re-reading the file that was written a moment ago.
+    """
     snapshots = []
     for path in list_snapshots(directory):
         try:
             snapshots.append(load_snapshot(path))
         except (ValueError, KeyError, OSError):
             continue
+    if extra is not None and not any(
+        s.taken_at == extra.taken_at for s in snapshots
+    ):
+        snapshots.append(extra)
     return build_timeline(snapshots, alias)
 
 

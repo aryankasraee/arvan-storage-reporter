@@ -354,3 +354,75 @@ class TestTimelineRender(unittest.TestCase):
         self.assertEqual(len(data["intervals"]), 1)
         self.assertEqual(data["buckets"][0]["name"], "busy")
         self.assertEqual(data["grandTotal"], 4 * GB)
+
+
+class TestCompleteOutputs(unittest.TestCase):
+    """Files are the record: they carry every bucket, whatever --top says."""
+
+    def setUp(self):
+        from arvan import panel_render
+
+        self.pr = panel_render
+        many = [(f"bucket-{i:03d}", GB, (200 - i) * 1000, 0, i) for i in range(200)]
+        self.snap = panel.snapshot_from_rows(rows(*many), T1)
+        self.before = panel.snapshot_from_rows(
+            rows(*[(n, s, 0, u, o) for n, s, _, u, o in many]), T0
+        )
+        self.diff = panel.diff_snapshots(self.before, self.snap)
+        self.line = panel.build_timeline([self.before, self.snap], alias="acct")
+
+    def test_month_html_holds_every_bucket(self):
+        out = self.pr.render_month_html(self.snap, top=0)
+        self.assertIn("bucket-000", out)
+        self.assertIn("bucket-199", out)
+        self.assertNotIn("در CSV و JSON", out)
+
+    def test_diff_html_holds_every_bucket(self):
+        out = self.pr.render_diff_html(self.diff, top=0)
+        self.assertIn("bucket-199", out)
+        self.assertNotIn("مصرف کمتر", out)
+
+    def test_timeline_html_holds_every_bucket(self):
+        out = self.pr.render_timeline_html(self.line, top=0)
+        self.assertIn("bucket-199", out)
+
+    def test_csv_always_complete(self):
+        self.assertEqual(len(self.pr.month_to_csv(self.snap).strip().splitlines()), 201)
+        self.assertEqual(len(self.pr.diff_to_csv(self.diff).strip().splitlines()), 201)
+        self.assertEqual(
+            len(self.pr.timeline_to_csv(self.line).strip().splitlines()), 201
+        )
+
+    def test_text_still_respects_top(self):
+        out = self.pr.render_month_text(self.snap, top=5)
+        self.assertIn("bucket-000", out)
+        self.assertNotIn("bucket-199", out)
+
+
+class TestNoDuplicateColumns(unittest.TestCase):
+    def test_same_timestamp_twice_is_one_reading(self):
+        # A run reloads the snapshot it just wrote; both copies share a
+        # timestamp and must not produce an empty extra interval.
+        snap = panel.snapshot_from_rows(rows(("a", 0, 5, 0, 0)), T1)
+        line = panel.build_timeline(
+            [panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0)), T0), snap, snap]
+        )
+        self.assertEqual(len(line.intervals), 1)
+        self.assertEqual(line.traffic("a"), [5])
+
+    def test_load_timeline_does_not_double_count_the_fresh_snapshot(self):
+        with tempfile.TemporaryDirectory() as d:
+            first = panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0)), T0)
+            fresh = panel.snapshot_from_rows(rows(("a", 0, 8, 0, 0)), T1)
+            panel.save_snapshot(first, d)
+            panel.save_snapshot(fresh, d)
+            line = panel.load_timeline(d, "acct", extra=fresh)
+            self.assertEqual(len(line.intervals), 1)
+            self.assertEqual(line.traffic("a"), [8])
+
+    def test_unsaved_fresh_snapshot_still_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel.save_snapshot(panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0)), T0), d)
+            fresh = panel.snapshot_from_rows(rows(("a", 0, 3, 0, 0)), T1)
+            line = panel.load_timeline(d, "acct", extra=fresh)
+            self.assertEqual(line.traffic("a"), [3])
