@@ -373,3 +373,204 @@ def _page(title: str, body: list[str]) -> str:
         + "\n".join(body)
         + "</body></html>\n"
     )
+
+
+# ---------------------------------------------------------------- timeline
+
+
+def _column_label(interval, multiday: bool) -> str:
+    end = interval.end
+    if multiday:
+        jy, jm, jd = dates.to_jalali(end.date())
+        return f"{jm:02d}/{jd:02d} {end:%H:%M}"
+    return f"{end:%H:%M}"
+
+
+def _spans_days(line) -> bool:
+    days = {i.end.date() for i in line.intervals}
+    return len(days) > 1
+
+
+def render_timeline_text(line, top: int = 30, unit: str | None = None) -> str:
+    out = io.StringIO()
+    title = f"خط زمانی مصرف باکت‌ها — {line.alias}" if line.alias else "خط زمانی مصرف باکت‌ها"
+    out.write("=" * 78 + "\n" + title + "\n" + "=" * 78 + "\n")
+
+    if not line.intervals:
+        out.write(
+            "  برای خط زمانی حداقل دو snapshot لازم است."
+            " یک بار دیگر گزارش بگیر تا اولین بازه ساخته شود.\n"
+        )
+        return out.getvalue()
+
+    multiday = _spans_days(line)
+    first, last = line.intervals[0].start, line.intervals[-1].end
+    out.write(
+        f"  از {dates.jalali_str(first.date())} {first:%H:%M}"
+        f" تا {dates.jalali_str(last.date())} {last:%H:%M}"
+        f"  |  {len(line.intervals)} بازه  |  جمع {human_bytes(line.grand_total, unit)}\n\n"
+    )
+
+    labels = [_column_label(i, multiday) for i in line.intervals]
+    width = max(12, max(len(x) for x in labels) + 2)
+    header = "  " + _pad("باکت", 34) + "".join(_pad(x, width) for x in labels)
+    out.write(header + _pad("جمع", width) + "\n")
+    out.write("  " + "-" * (len(header) + width) + "\n")
+
+    active = line.active_buckets
+    shown = active if top <= 0 else active[:top]
+    for name in shown:
+        cells = line.traffic(name)
+        out.write(
+            "  "
+            + _pad(name[:32], 34)
+            + "".join(
+                _pad("-" if not v else human_bytes(v, unit), width) for v in cells
+            )
+            + human_bytes(line.total(name), unit)
+            + "\n"
+        )
+
+    out.write("  " + "-" * (len(header) + width) + "\n")
+    out.write(
+        "  "
+        + _pad("جمع ستون", 34)
+        + "".join(_pad(human_bytes(v, unit), width) for v in line.column_totals())
+        + human_bytes(line.grand_total, unit)
+        + "\n"
+    )
+
+    if len(active) > len(shown):
+        out.write(f"  و {len(active) - len(shown):,} باکت دیگر — در CSV و JSON\n")
+    if line.reset_columns:
+        out.write(
+            "  ! در بعضی بازه‌ها شمارنده‌ی ماه صفر شده؛ عدد آن ستون‌ها"
+            " ممکن است کمتر از واقعیت باشد.\n"
+        )
+    return out.getvalue()
+
+
+def timeline_to_dict(line) -> dict:
+    return {
+        "kind": "timeline",
+        "account": line.alias,
+        "intervals": [
+            {
+                "from": i.start.isoformat(timespec="seconds"),
+                "to": i.end.isoformat(timespec="seconds"),
+                "hours": round(i.hours, 2),
+                "monthCounterReset": index in line.reset_columns,
+            }
+            for index, i in enumerate(line.intervals)
+        ],
+        "buckets": [
+            {
+                "name": name,
+                "downloadTrafficBytes": line.download.get(name, []),
+                "uploadTrafficBytes": line.upload.get(name, []),
+                "totalTrafficBytes": line.total(name),
+                "storageBytes": line.storage.get(name, 0),
+                "totalObjects": line.objects.get(name, 0),
+            }
+            for name in line.buckets
+        ],
+        "columnTotals": line.column_totals(),
+        "grandTotal": line.grand_total,
+    }
+
+
+def timeline_to_csv(line) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    labels = [i.end.isoformat(timespec="minutes") for i in line.intervals]
+    w.writerow(["bucket", *labels, "total_bytes", "storage_bytes", "objects"])
+    for name in line.buckets:
+        w.writerow(
+            [
+                name,
+                *line.traffic(name),
+                line.total(name),
+                line.storage.get(name, 0),
+                line.objects.get(name, 0),
+            ]
+        )
+    return buf.getvalue()
+
+
+def render_timeline_html(line, top: int = 200, unit: str | None = None) -> str:
+    esc = html.escape
+    title = f"خط زمانی مصرف باکت‌ها — {line.alias}" if line.alias else "خط زمانی مصرف باکت‌ها"
+
+    if not line.intervals:
+        return _page(
+            title,
+            [
+                f"<header><h1>{esc(title)}</h1></header>",
+                '<div class="card">برای خط زمانی حداقل دو snapshot لازم است.'
+                " یک بار دیگر گزارش بگیر تا اولین بازه ساخته شود.</div>",
+            ],
+        )
+
+    multiday = _spans_days(line)
+    active = line.active_buckets
+    shown = active if top <= 0 else active[:top]
+    peak = max((max(line.traffic(b), default=0) for b in shown), default=0)
+    first, last = line.intervals[0].start, line.intervals[-1].end
+
+    chips = [
+        f"بازه‌ها <b>{len(line.intervals)}</b>",
+        f"باکت دارای مصرف <b>{len(active):,}</b>",
+        f"جمع ترافیک <b>{human_bytes(line.grand_total, unit)}</b>",
+        f"از <b>{esc(dates.jalali_str(first.date()))} {first:%H:%M}</b>",
+        f"تا <b>{esc(dates.jalali_str(last.date()))} {last:%H:%M}</b>",
+    ]
+
+    head = ["<th>باکت</th>"]
+    head += [
+        f"<th>{esc(_column_label(i, multiday))}</th>" for i in line.intervals
+    ]
+    head.append("<th>جمع</th>")
+
+    rows = []
+    for name in shown:
+        cells = [f"<td>{esc(name)}</td>"]
+        for value in line.traffic(name):
+            share = (value / peak * 100) if peak else 0
+            label = "—" if not value else human_bytes(value, unit)
+            cells.append(
+                f'<td class="num">{label}'
+                f'<div class="bar" style="margin-top:3px">'
+                f'<i style="width:{share:.2f}%;background:var(--bypass)"></i>'
+                "</div></td>"
+            )
+        cells.append(f'<td class="num">{human_bytes(line.total(name), unit)}</td>')
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+
+    foot = ["<td>جمع ستون</td>"]
+    foot += [f'<td class="num">{human_bytes(v, unit)}</td>' for v in line.column_totals()]
+    foot.append(f'<td class="num">{human_bytes(line.grand_total, unit)}</td>')
+
+    body = [
+        f"<header><h1>{esc(title)}</h1></header>",
+        '<div class="card"><div class="chips">',
+        *[f'<span class="chip">{c}</span>' for c in chips],
+        "</div></div>",
+        '<div class="card"><div class="wrap"><table><thead><tr>',
+        *head,
+        "</tr></thead><tbody>",
+        *rows,
+        "</tbody><tfoot><tr>",
+        *foot,
+        "</tr></tfoot></table></div>",
+    ]
+    if len(active) > len(shown):
+        body.append(
+            f'<footer>{len(active) - len(shown):,} باکت دیگر در CSV و JSON هستند.</footer>'
+        )
+    if line.reset_columns:
+        body.append(
+            '<footer class="warn">در بعضی بازه‌ها شمارنده‌ی ماه شمسی صفر شده؛'
+            " عدد آن ستون‌ها ممکن است کمتر از واقعیت باشد.</footer>"
+        )
+    body.append("</div>")
+    return _page(title, body)

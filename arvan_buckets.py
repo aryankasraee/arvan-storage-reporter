@@ -76,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="دو فایل snapshot را مقایسه کن و از شبکه چیزی نگیر",
     )
     p.add_argument("--list", action="store_true", help="snapshotهای ذخیره‌شده")
+    p.add_argument(
+        "--timeline",
+        action="store_true",
+        help="خط زمانی مصرف هر باکت روی همه‌ی snapshotهای ذخیره‌شده"
+        " (بدون شبکه، snapshot جدید نمی‌گیرد)",
+    )
     p.add_argument("--top", type=int, default=50, help="چند باکت در خروجی متنی (0=همه)")
     p.add_argument("--unit", choices=("B", "KB", "MB", "GB", "TB"))
     p.add_argument("--json", nargs="?", const=AUTO)
@@ -191,6 +197,28 @@ def report_diff(diff, args, alias: str) -> None:
     )
 
 
+def report_timeline(line, args, alias: str) -> None:
+    if not args.quiet:
+        sys.stdout.write(panel_render.render_timeline_text(line, args.top, args.unit))
+    moment = line.intervals[-1].end if line.intervals else datetime.datetime.now()
+    write_outputs(
+        args,
+        make_stem("timeline", alias, moment, args.tag),
+        [
+            (args.json, "json", "JSON", lambda: _json(panel_render.timeline_to_dict(line))),
+            (args.csv, "csv", "CSV", lambda: panel_render.timeline_to_csv(line)),
+            (
+                args.html,
+                "html",
+                "HTML",
+                lambda: panel_render.render_timeline_html(
+                    line, max(args.top, 200), args.unit
+                ),
+            ),
+        ],
+    )
+
+
 def run_account(account, args) -> int:
     print("\n" + "=" * 60, file=sys.stderr)
     print(f"حساب {account.title} — گرفتن مصرف باکت‌ها از پنل...", file=sys.stderr)
@@ -290,6 +318,15 @@ def main(argv: list[str] | None = None) -> int:
         old = panel.load_snapshot(args.diff[0])
         new = panel.load_snapshot(args.diff[1])
         report_diff(panel.diff_snapshots(old, new), args, alias)
+        return 0
+
+    if args.timeline:
+        aliases = [a.alias for a in selected] or [accounts_mod.DEFAULT_ALIAS]
+        for alias in aliases:
+            line = panel.load_timeline(snapshot_dir_for(args, alias), alias)
+            if not args.quiet:
+                print()
+            report_timeline(line, args, alias)
         return 0
 
     if args.list:

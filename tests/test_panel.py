@@ -209,3 +209,148 @@ class TestRender(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTimeline(unittest.TestCase):
+    def snaps(self, *specs):
+        return [panel.snapshot_from_rows(rows(*spec), when) for when, spec in specs]
+
+    def test_needs_two_snapshots(self):
+        self.assertEqual(panel.build_timeline([]).intervals, [])
+        one = panel.snapshot_from_rows(rows(("a", 1, 1, 0, 1)), T0)
+        self.assertEqual(panel.build_timeline([one]).intervals, [])
+
+    def test_one_column_per_interval(self):
+        line = panel.build_timeline(
+            [
+                panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0)), T0),
+                panel.snapshot_from_rows(rows(("a", 0, 5, 0, 0)), T0 + datetime.timedelta(hours=1)),
+                panel.snapshot_from_rows(rows(("a", 0, 12, 0, 0)), T1),
+            ],
+            alias="acct",
+        )
+        self.assertEqual(len(line.intervals), 2)
+        self.assertEqual(line.traffic("a"), [5, 7])
+        self.assertEqual(line.total("a"), 12)
+        self.assertEqual(line.column_totals(), [5, 7])
+        self.assertEqual(line.grand_total, 12)
+        self.assertEqual(line.alias, "acct")
+
+    def test_snapshots_get_sorted(self):
+        early = panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0)), T0)
+        late = panel.snapshot_from_rows(rows(("a", 0, 9, 0, 0)), T1)
+        line = panel.build_timeline([late, early])
+        self.assertEqual(line.traffic("a"), [9])
+
+    def test_bucket_appearing_late_gets_leading_zeros(self):
+        line = panel.build_timeline(
+            [
+                panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0)), T0),
+                panel.snapshot_from_rows(rows(("a", 0, 1, 0, 0)), T0 + datetime.timedelta(hours=1)),
+                panel.snapshot_from_rows(
+                    rows(("a", 0, 2, 0, 0), ("newcomer", 0, 6, 0, 0)), T1
+                ),
+            ]
+        )
+        self.assertEqual(len(line.traffic("newcomer")), 2)
+        self.assertEqual(line.traffic("newcomer"), [0, 6])
+
+    def test_bucket_that_disappears_still_has_cells(self):
+        line = panel.build_timeline(
+            [
+                panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0), ("gone", 0, 0, 0, 0)), T0),
+                panel.snapshot_from_rows(rows(("a", 0, 3, 0, 0), ("gone", 0, 4, 0, 0)),
+                                         T0 + datetime.timedelta(hours=1)),
+                panel.snapshot_from_rows(rows(("a", 0, 5, 0, 0)), T1),
+            ]
+        )
+        self.assertEqual(len(line.traffic("gone")), 2)
+        self.assertEqual(line.traffic("gone"), [4, 0])
+
+    def test_rows_sorted_busiest_first(self):
+        line = panel.build_timeline(
+            [
+                panel.snapshot_from_rows(rows(("small", 0, 0, 0, 0), ("big", 0, 0, 0, 0)), T0),
+                panel.snapshot_from_rows(rows(("small", 0, 1, 0, 0), ("big", 0, 50, 0, 0)), T1),
+            ]
+        )
+        self.assertEqual(line.buckets, ["big", "small"])
+        self.assertEqual(line.active_buckets, ["big", "small"])
+
+    def test_month_reset_column_is_flagged(self):
+        line = panel.build_timeline(
+            [
+                panel.snapshot_from_rows(rows(("a", 0, 90 * GB, 0, 0)),
+                                         datetime.datetime(2026, 7, 22, 10)),
+                panel.snapshot_from_rows(rows(("a", 0, 2 * GB, 0, 0)),
+                                         datetime.datetime(2026, 7, 23, 10)),
+            ]
+        )
+        self.assertEqual(line.reset_columns, {0})
+        self.assertEqual(line.traffic("a"), [2 * GB])
+
+    def test_load_timeline_from_disk(self):
+        with tempfile.TemporaryDirectory() as d:
+            panel.save_snapshot(panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0)), T0), d)
+            panel.save_snapshot(panel.snapshot_from_rows(rows(("a", 0, 7, 0, 0)), T1), d)
+            line = panel.load_timeline(d, "acct")
+            self.assertEqual(line.traffic("a"), [7])
+
+    def test_load_timeline_skips_corrupt_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "junk.json").write_text("{oops", encoding="utf-8")
+            panel.save_snapshot(panel.snapshot_from_rows(rows(("a", 0, 0, 0, 0)), T0), d)
+            panel.save_snapshot(panel.snapshot_from_rows(rows(("a", 0, 3, 0, 0)), T1), d)
+            self.assertEqual(panel.load_timeline(d).traffic("a"), [3])
+
+
+class TestTimelineRender(unittest.TestCase):
+    def setUp(self):
+        from arvan import panel_render
+
+        self.pr = panel_render
+        self.line = panel.build_timeline(
+            [
+                panel.snapshot_from_rows(rows(("busy", GB, 0, 0, 5), ("idle", 0, 0, 0, 0)), T0),
+                panel.snapshot_from_rows(rows(("busy", GB, 4 * GB, 0, 9), ("idle", 0, 0, 0, 0)), T1),
+            ],
+            alias="acct",
+        )
+        self.empty = panel.build_timeline([], alias="acct")
+
+    def test_text_has_rows_and_totals(self):
+        out = self.pr.render_timeline_text(self.line)
+        self.assertIn("busy", out)
+        self.assertIn("4.00 GB", out)
+        self.assertIn("acct", out)
+
+    def test_text_hides_idle_buckets(self):
+        self.assertNotIn("idle", self.pr.render_timeline_text(self.line))
+
+    def test_empty_timeline_explains_itself(self):
+        out = self.pr.render_timeline_text(self.empty)
+        self.assertIn("دو snapshot", out)
+        self.assertIn("<!doctype html>", self.pr.render_timeline_html(self.empty))
+
+    def test_html_self_contained_and_escaped(self):
+        out = self.pr.render_timeline_html(self.line)
+        self.assertIn("<!doctype html>", out)
+        self.assertNotIn("https://", out)
+        line = panel.build_timeline(
+            [
+                panel.snapshot_from_rows(rows(("<script>x", 0, 0, 0, 0)), T0),
+                panel.snapshot_from_rows(rows(("<script>x", 0, 1, 0, 0)), T1),
+            ]
+        )
+        self.assertNotIn("<script>x", self.pr.render_timeline_html(line))
+
+    def test_csv_and_json(self):
+        head = self.pr.timeline_to_csv(self.line).splitlines()[0]
+        self.assertTrue(head.startswith("bucket,"))
+        self.assertIn("total_bytes", head)
+        data = json.loads(json.dumps(self.pr.timeline_to_dict(self.line)))
+        self.assertEqual(data["kind"], "timeline")
+        self.assertEqual(data["account"], "acct")
+        self.assertEqual(len(data["intervals"]), 1)
+        self.assertEqual(data["buckets"][0]["name"], "busy")
+        self.assertEqual(data["grandTotal"], 4 * GB)

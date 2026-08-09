@@ -267,6 +267,110 @@ class UsageDiff:
         return sum(d.upload for d in self.deltas)
 
 
+@dataclass
+class Interval:
+    start: datetime.datetime
+    end: datetime.datetime
+
+    @property
+    def hours(self) -> float:
+        return (self.end - self.start).total_seconds() / 3600
+
+
+@dataclass
+class Timeline:
+    """Per-bucket traffic across every consecutive pair of snapshots.
+
+    One row per bucket, one column per interval. Built entirely from stored
+    snapshots, so it needs no network and covers as far back as the snapshots
+    on disk go.
+    """
+
+    alias: str
+    intervals: list[Interval] = field(default_factory=list)
+    download: dict[str, list[int]] = field(default_factory=dict)
+    upload: dict[str, list[int]] = field(default_factory=dict)
+    storage: dict[str, int] = field(default_factory=dict)
+    objects: dict[str, int] = field(default_factory=dict)
+    reset_columns: set[int] = field(default_factory=set)
+
+    def traffic(self, bucket: str) -> list[int]:
+        down = self.download.get(bucket, [])
+        up = self.upload.get(bucket, [])
+        return [d + u for d, u in zip(down, up)]
+
+    def total(self, bucket: str) -> int:
+        return sum(self.traffic(bucket))
+
+    @property
+    def buckets(self) -> list[str]:
+        """Bucket names, busiest first."""
+        return sorted(self.download, key=self.total, reverse=True)
+
+    @property
+    def active_buckets(self) -> list[str]:
+        return [b for b in self.buckets if self.total(b)]
+
+    def column_totals(self) -> list[int]:
+        return [
+            sum(self.traffic(b)[i] for b in self.download)
+            for i in range(len(self.intervals))
+        ]
+
+    @property
+    def grand_total(self) -> int:
+        return sum(self.column_totals())
+
+
+def build_timeline(snapshots: list[Snapshot], alias: str = "") -> Timeline:
+    """Turn an ordered run of snapshots into a bucket-by-interval matrix.
+
+    Fewer than two snapshots means no interval exists yet, so the timeline
+    comes back empty rather than pretending a single reading is usage.
+    """
+    ordered = sorted(snapshots, key=lambda s: s.taken_at)
+    line = Timeline(alias=alias)
+    if len(ordered) < 2:
+        return line
+
+    for index, (before, after) in enumerate(zip(ordered, ordered[1:])):
+        diff = diff_snapshots(before, after)
+        line.intervals.append(Interval(start=before.taken_at, end=after.taken_at))
+        seen = set()
+        for delta in diff.deltas:
+            seen.add(delta.name)
+            line.download.setdefault(delta.name, [])
+            line.upload.setdefault(delta.name, [])
+            # Buckets first seen in a later snapshot get zeros for the columns
+            # before them, so every row has one cell per interval.
+            while len(line.download[delta.name]) < index:
+                line.download[delta.name].append(0)
+                line.upload[delta.name].append(0)
+            line.download[delta.name].append(delta.download)
+            line.upload[delta.name].append(delta.upload)
+            line.storage[delta.name] = delta.storage_now
+            line.objects[delta.name] = delta.objects_now
+            if delta.counter_reset:
+                line.reset_columns.add(index)
+        # Buckets that vanished still need a cell in this column.
+        for name in line.download:
+            if name not in seen:
+                line.download[name].append(0)
+                line.upload[name].append(0)
+
+    return line
+
+
+def load_timeline(directory, alias: str = "") -> Timeline:
+    snapshots = []
+    for path in list_snapshots(directory):
+        try:
+            snapshots.append(load_snapshot(path))
+        except (ValueError, KeyError, OSError):
+            continue
+    return build_timeline(snapshots, alias)
+
+
 def diff_snapshots(previous: Snapshot, current: Snapshot) -> UsageDiff:
     """Per-bucket usage between two snapshots.
 
