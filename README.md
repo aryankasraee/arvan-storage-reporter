@@ -142,6 +142,65 @@ docker compose run --rm buckets              # یک بار
 docker compose --profile daily up -d         # هر روز، تاریخچه خودش ساخته می‌شه
 ```
 
+## چند حساب (accounts.json)
+
+هر حساب یه alias کوتاه داره و یه `label` اختیاری برای اسم نمایشی:
+
+```json
+{
+  "accounts": [
+    {
+      "alias": "classeh",
+      "label": "کلاسه — حساب اصلی",
+      "apiKey": "Apikey xxxx",
+      "panelToken": "Bearer xxxx"
+    },
+    { "alias": "backup-acct", "label": "حساب بکاپ", "apiKey": "Apikey yyyy" }
+  ]
+}
+```
+
+نمونه‌ش توی `accounts.example.json` هست. خودِ `accounts.json` تو gitignore هست.
+
+```bash
+python3 arvan_buckets.py                       # همه‌ی حساب‌ها
+python3 arvan_buckets.py --account classeh     # فقط یکی، قابل تکرار
+python3 arvan_buckets.py --list-accounts
+python3 arvan_report.py --account classeh --account backup-acct --week
+```
+
+ترتیب خوندن: `--accounts FILE`، بعد `ARVAN_ACCOUNTS_FILE`، بعد متغیر
+`ARVAN_ACCOUNTS` که همون JSON رو inline داره (برای داکر خوبه)، بعد
+`./accounts.json` و `~/.arvan-accounts.json`، و آخرش تک‌حسابیِ `ARVAN_API_KEY`.
+
+حسابی که کلید لازمِ اون گزارش رو نداشته باشه رد می‌شه و اسمش گفته می‌شه —
+مثلاً حسابی که فقط `apiKey` داره تو گزارش باکت‌ها (که `panelToken` می‌خواد)
+نمیاد.
+
+## چند بار در روز
+
+اسم فایل‌ها تا دقیقه دقت داره، پس اجراهای مکرر روی هم نمی‌افتن:
+
+```
+buckets_classeh_2026-08-09_0900.html
+buckets_classeh_2026-08-09_1400.html
+buckets_classeh_2026-08-09_1558_before-deploy.html
+```
+
+`--tag` برچسب دستی می‌ذاره. snapshotها هم جدا نگه داشته می‌شن:
+`storage/snapshots/<alias>/<تاریخ>T<ساعت>.json`. هر اجرا با نزدیک‌ترین snapshot
+قبلی مقایسه می‌شه، پس اگه ساعتی بگیری مصرف ساعتی درمیاد و اگه روزی یک بار،
+مصرف روزانه.
+
+ساعتی با داکر:
+
+```bash
+SCHEDULER_INTERVAL_SECONDS=3600 docker compose --profile daily up -d
+```
+
+حواست باشه: عددهای پنل از تجمیع سمت آروان میان و لحظه‌ای نیستن. فاصله‌ی خیلی
+کوتاه (چند دقیقه) ممکنه صفر نشون بده چون هنوز عدد جدیدی ثبت نشده.
+
 ## چی گزارش می‌ده
 
 برای هر باکت، به تفکیک روز با اسم روز فارسی:
@@ -174,7 +233,7 @@ syntax دقیقش رو ننوشته. پس دو کار می‌کنیم:
 python3 -m unittest discover -s tests -t .
 ```
 
-۸۰ تست، بدون شبکه. تبدیل تقویم جلالی با مقادیر مرجع تست شده
+۱۰۱ تست، بدون شبکه. تبدیل تقویم جلالی با مقادیر مرجع تست شده
 (نوروز ۱۳۹۹ تا ۱۴۰۵، سال کبیسه‌ی ۱۴۰۳) و کل بازه‌ی ۲۰۱۸ تا ۲۰۲۸ round-trip می‌شه.
 
 ## ساختار
@@ -188,6 +247,7 @@ arvan/render.py     خروجی متن / JSON / CSV / HTML
 arvan_buckets.py    CLI گزارش به تفکیک باکت (API پنل)
 arvan/panel.py      کلاینت پنل، snapshot و تفاضل
 arvan/panel_render.py خروجی گزارش باکت‌ها
+arvan/accounts.py   چند حساب با alias
 Dockerfile
 docker-compose.yml  سرویس report (یک‌بار) و scheduler (دوره‌ای)
 docker/entrypoint.sh

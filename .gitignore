@@ -6,3 +6,5 @@ __pycache__/
 .env
 storage/*
 !storage/.gitkeep
+accounts.json
+.arvan-panel-token

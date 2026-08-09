@@ -11,10 +11,12 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
 import pathlib
 import sys
 
+from arvan import accounts as accounts_mod
 from arvan import dates, render
 from arvan.api import ApiError, AuthError, Client, DEFAULT_BASE_URL
 from arvan.report import build_report
@@ -87,6 +89,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="واحد ثابت برای همه‌ی اعداد (پیش‌فرض: خودکار)",
     )
     p.add_argument("--api-key", help="کلید API (پیش‌فرض از ARVAN_API_KEY)")
+    p.add_argument("--accounts", help="فایل accounts.json")
+    p.add_argument(
+        "--account",
+        action="append",
+        default=[],
+        metavar="ALIAS",
+        help="فقط این حساب (قابل تکرار). پیش‌فرض: همه‌ی حساب‌ها",
+    )
+    p.add_argument("--list-accounts", action="store_true", help="حساب‌های تعریف‌شده")
+    p.add_argument(
+        "--tag", default="", help="برچسب این اجرا؛ به اسم فایل‌ها اضافه می‌شود"
+    )
     p.add_argument(
         "--base-url", default=os.environ.get("ARVAN_BASE_URL") or DEFAULT_BASE_URL
     )
@@ -96,9 +110,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-operations", action="store_true", help="عملیات‌ها را نگیر")
     p.add_argument(
         "--date-filter-style",
-        choices=("bracket", "filter", "colon", "none"),
-        default="bracket",
-        help="نحوه‌ی ارسال فیلتر تاریخ به API (خروجی همیشه سمت کلاینت هم فیلتر می‌شود)",
+        choices=("repeat", "bracket", "filter", "colon", "none"),
+        default="repeat",
+        help="نحوه‌ی ارسال فیلتر تاریخ به API؛ فقط repeat واقعاً کار می‌کند"
+        " (خروجی همیشه سمت کلاینت هم فیلتر می‌شود)",
     )
     return p
 
@@ -119,17 +134,48 @@ def resolve_range(args) -> tuple:
     return dates.last_n_days(args.days)
 
 
-def resolve_output(target: str, ext: str, outdir: str, start, end) -> str:
+def slug(text: str) -> str:
+    keep = [c if (c.isalnum() or c in "-_.") else "-" for c in text.strip()]
+    return "".join(keep).strip("-")
+
+
+def auto_name(
+    ext: str, start, end, alias: str = "", tag: str = "", moment=None
+) -> str:
+    """Filename for a value-less --json/--csv/--html.
+
+    Carries the account alias, the range, the run time down to the minute and
+    an optional tag, so hourly runs and ad-hoc runs never overwrite each other.
+    """
+    parts = ["arvan-report"]
+    if alias:
+        parts.append(slug(alias))
+    parts.append(f"{start.isoformat()}_{end.isoformat()}")
+    parts.append((moment or datetime.datetime.now()).strftime("%H%M"))
+    if tag:
+        parts.append(slug(tag) or "tag")
+    return "_".join(parts) + f".{ext}"
+
+
+def resolve_output(
+    target: str,
+    ext: str,
+    outdir: str,
+    start,
+    end,
+    alias: str = "",
+    tag: str = "",
+    moment=None,
+) -> str:
     """Turn a --json/--csv/--html value into a concrete path.
 
-    AUTO becomes `arvan-report_<start>_<end>.<ext>`; relative paths land in
-    --outdir when one is set. '-' means stdout and is passed through.
+    Relative paths land in --outdir when one is set; '-' means stdout.
     """
     if target == "-":
         return "-"
     name = target
     if target == AUTO:
-        name = f"arvan-report_{start.isoformat()}_{end.isoformat()}.{ext}"
+        name = auto_name(ext, start, end, alias, tag, moment)
     path = pathlib.Path(name).expanduser()
     if outdir and not path.is_absolute():
         path = pathlib.Path(outdir).expanduser() / path
@@ -146,14 +192,25 @@ def emit(target: str, content: str, label: str) -> None:
     print(f"{label} نوشته شد: {path}", file=sys.stderr)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    start, end = resolve_range(args)
-    api_key = read_api_key(args.api_key)
+def resolve_accounts(args) -> list:
+    """Accounts to report on, newest-style accounts.json or the old single key."""
+    if args.api_key:
+        alias = args.account[0] if args.account else accounts_mod.DEFAULT_ALIAS
+        return [accounts_mod.Account(alias=alias, api_key=args.api_key.strip())]
+    found = accounts_mod.load_accounts(args.accounts)
+    if not found:  # keep the old ARVAN_API_KEY / key-file path working
+        return [
+            accounts_mod.Account(
+                alias=accounts_mod.DEFAULT_ALIAS, api_key=read_api_key(None)
+            )
+        ]
+    return accounts_mod.select(found, args.account or None)
 
+
+def run_account(account, args, start, end) -> int:
     client = Client(
-        api_key=api_key,
-        base_url=args.base_url,
+        api_key=account.api_key,
+        base_url=account.base_url or args.base_url,
         timeout=args.timeout,
         date_filter_style=args.date_filter_style,
     )
@@ -169,14 +226,20 @@ def main(argv: list[str] | None = None) -> int:
             workers=args.workers,
         )
     except AuthError as exc:
-        print(f"کلید API قبول نشد (401): {exc.message}", file=sys.stderr)
+        print(
+            f"[{account.alias}] کلید API قبول نشد (401): {exc.message}",
+            file=sys.stderr,
+        )
         return 2
     except ApiError as exc:
-        print(f"خطای API: {exc}", file=sys.stderr)
+        print(f"[{account.alias}] خطای API: {exc}", file=sys.stderr)
         return 1
 
     if not args.quiet:
+        print(f"\n### {account.title}\n")
         sys.stdout.write(render.render_text(report, args.calendar, args.unit))
+
+    alias = account.alias if account.alias != accounts_mod.DEFAULT_ALIAS else ""
     for value, ext, label, body in (
         (args.json, "json", "JSON", lambda: render.render_json(report)),
         (args.csv, "csv", "CSV", lambda: render.render_csv(report)),
@@ -188,9 +251,44 @@ def main(argv: list[str] | None = None) -> int:
         ),
     ):
         if value:
-            emit(resolve_output(value, ext, args.outdir, start, end), body(), label)
-
+            emit(
+                resolve_output(
+                    value, ext, args.outdir, start, end, alias, args.tag
+                ),
+                body(),
+                label,
+            )
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    try:
+        selected = resolve_accounts(args)
+    except accounts_mod.AccountsError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if args.list_accounts:
+        for a in selected:
+            marks = [n for n, v in (("apiKey", a.api_key), ("panelToken", a.panel_token)) if v]
+            print(f"{a.alias:24} {a.title:24} {', '.join(marks) or '-'}")
+        return 0
+
+    usable = accounts_mod.require(selected, "api")
+    if not usable:
+        print("هیچ حسابی کلید API ندارد.", file=sys.stderr)
+        return 2
+    skipped = [a.alias for a in selected if a not in usable]
+    if skipped:
+        print(f"بدون کلید API، رد شدند: {', '.join(skipped)}", file=sys.stderr)
+
+    start, end = resolve_range(args)
+    worst = 0
+    for account in usable:
+        worst = max(worst, run_account(account, args, start, end))
+    return worst
 
 
 if __name__ == "__main__":

@@ -1,0 +1,15 @@
+{
+  "accounts": [
+    {
+      "alias": "classeh",
+      "label": "کلاسه — حساب اصلی",
+      "apiKey": "Apikey xxxxxxxxxxxxxxxxxxxxxxxx",
+      "panelToken": "Bearer xxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "alias": "backup-acct",
+      "label": "حساب بکاپ",
+      "apiKey": "Apikey yyyyyyyyyyyyyyyyyyyyyyyy"
+    }
+  ]
+}
